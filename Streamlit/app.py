@@ -2,27 +2,56 @@ import streamlit as st
 import numpy as np
 import tensorflow as tf
 from PIL import Image
-import matplotlib.pyplot as plt
 import os
 import random
 import cv2
 import pandas as pd
 
-st.title("Brain Tumor Classifier - With Synthetic Image Generator")  # Updated title
-st.write("Predicts tumors and displays pre-loaded synthetic brain images with a physician report.")
+from inference import (
+    find_model_path,
+    tumor_probability,
+    label_from_tumor_probability,
+)
 
-# Load model
+## This page is a portfolio demo, not a medical device. The model only answers
+## tumor vs no tumor. It does not name glioma, meningioma, or pituitary.
+st.title("Brain Tumor Classifier - With Synthetic Image Generator")
+st.write("Upload a brain MRI and the app reports tumor vs. no tumor, with the model's probability. Optional pre-generated synthetic images are shown if that folder is present.")
+st.info(
+    "For research and demo use only. This is not a medical device and is not a "
+    "substitute for professional medical diagnosis. The model only reports "
+    "tumor vs. no tumor, with a single probability."
+)
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+## The trained weights are not stored in GitHub. Search the usual local folders
+## and stop with a clear error if they are not on disk yet.
+model_path = find_model_path(APP_DIR)
 try:
-    model = tf.keras.models.load_model('../Models/model.h5', compile=False)
+    if not model_path:
+        raise FileNotFoundError(
+            "No model file found. Train the notebook and place model_retrained.h5 "
+            "or model.h5 in Models/ (see the README)."
+        )
+    model = tf.keras.models.load_model(model_path, compile=False)
 except Exception as e:
     st.error(f"Model loading failed: {str(e)}")
     st.stop()
 
-CATEGORIES = ['Glioma', 'Meningioma', 'No Tumor', 'Pituitary']
+## Pre-generated synthetic MRIs live in a folder that is not in this repo.
+## Check the working directory and the app folder; warn if the folder is missing
+## instead of crashing on listdir.
+synthetic_candidates = [
+    os.path.join(os.getcwd(), "synthetic_images"),
+    os.path.join(APP_DIR, "synthetic_images"),
+]
+SYNTHETIC_DIR = next((p for p in synthetic_candidates if os.path.isdir(p)), None)
+if SYNTHETIC_DIR:
+    synthetic_images = [f for f in os.listdir(SYNTHETIC_DIR) if f.endswith('.png')]
+else:
+    synthetic_images = []
 
-# Synthetic image display
-SYNTHETIC_DIR = "synthetic_images"
-synthetic_images = [f for f in os.listdir(SYNTHETIC_DIR) if f.endswith('.png')]
 if synthetic_images:
     if st.button("Generate Synthetic Image"):
         selected_image = random.choice(synthetic_images)
@@ -33,7 +62,10 @@ if synthetic_images:
         with col2:  # Middle column for centering
             st.image(synth_img, width=112, use_container_width=False)  # Half size, centered
 else:
-    st.warning("No synthetic images found in the synthetic_images folder.")
+    st.warning(
+        "No synthetic images folder was found. That folder is not included in "
+        "this repo. Sample images are in the sister diffusion-model project."
+    )
 
 # Single image upload section
 upload_placeholder = st.empty()
@@ -56,16 +88,17 @@ if uploaded_file:
     img_resized = img_pil.resize((224, 224), Image.Resampling.LANCZOS)
     img_array = np.array(img_resized).astype('float32') / 255.0
     img_array = np.expand_dims(img_array, axis=0)
-    # Predict
+    ## Run the binary model and show tumor vs no tumor plus the real score.
+    ## Softmax and the four dataset folder names are no longer used here.
     try:
         pred = model.predict(img_array)
-        probs = tf.nn.softmax(pred[0]).numpy()
-        max_prob = float(np.max(probs))
-        label_idx = np.argmax(probs)
-        label = CATEGORIES[label_idx]
-        if label == "No Tumor":
+        tumor_prob = tumor_probability(pred)
+        label, confidence = label_from_tumor_probability(tumor_prob)
+        if label == "No tumor":
             st.image(img_resized, caption="Uploaded Image", use_container_width=True)
-            st.write("No Tumor Has Been Detected")
+            st.write("No tumor")
+            st.write(f"Model tumor probability: {tumor_prob:.2%}")
+            st.write(f"Confidence in this label: {confidence:.2%}")
             st.stop()
     except Exception as e:
         st.error(f"Prediction failed: {str(e)}")
@@ -101,18 +134,31 @@ if uploaded_file:
     # Calculate average regional probability
     avg_prob = np.mean([coord[2] for coord in merged_coords]) if merged_coords else 0.0
 
-    # Display resized original image with report
-    st.image(img_resized, caption=f"Uploaded Image: {uploaded_file.name} - Prediction: {label} ({max_prob:.2f})", use_container_width=True)
-    st.subheader("Radiology Report")
-    st.write("### Tumor Likelihood Assessment")
-    st.write(f"**Tumor Probability (Average Regional Intensity)**: {avg_prob * 100:.0f}%")
-    st.write("**Top 3 Suspected Tumor Regions (Pixel Coordinates and Likelihood)**")
+    ## The caption uses the model label and sigmoid score. The table below is
+    ## still a brightness map of the image, not a model-based tumor location.
+    st.image(
+        img_resized,
+        caption=(
+            f"Uploaded Image: {uploaded_file.name} - Prediction: {label} "
+            f"(tumor probability {tumor_prob:.2f}, confidence {confidence:.2f})"
+        ),
+        use_container_width=True,
+    )
+    st.subheader("Brightest-region map (pixel intensity)")
+    st.write("### Intensity highlight (not model localization)")
+    st.write(f"**Average brightness of highlighted spots**: {avg_prob * 100:.0f}%")
+    st.write(f"**Model tumor probability**: {tumor_prob:.2%}")
+    st.write("**Top 3 brightest regions (pixel coordinates and relative brightness)**")
     report_data = [
-        [f"Region {i+1}", f"X: {coord[0]}, Y: {coord[1]}", f"Probability: {coord[2] * 100:.1f}%", "Core" if coord[2] > 0.7 else "Periphery"]
+        [f"Region {i+1}", f"X: {coord[0]}, Y: {coord[1]}", f"Brightness: {coord[2] * 100:.1f}%", "Core" if coord[2] > 0.7 else "Periphery"]
         for i, coord in enumerate(merged_coords)
     ]
-    st.table(pd.DataFrame(report_data, columns=["Region", "Coordinates", "Likelihood", "Region Type"]))
-    st.write("**Notes**: Coordinates indicate pixel locations with highest intensity, suggesting tumor presence. Further biopsy recommended for confirmation.")
+    st.table(pd.DataFrame(report_data, columns=["Region", "Coordinates", "Brightness", "Region Type"]))
+    st.write(
+        "**Notes**: These coordinates are the brightest pixels after a blur. "
+        "They are not a learned tumor location or a radiology report. "
+        "This demo is not a medical diagnosis."
+    )
 
     # Display original image with circles and colored pixels
     marked_img = np.array(img_resized)
@@ -124,4 +170,4 @@ if uploaded_file:
             for j in range(max(0, y - radius), min(224, y + radius + 1)):
                 if (i - x) ** 2 + (j - y) ** 2 <= radius ** 2:
                     marked_img[j, i] = [0, 0, 255] if prob > 0.5 else [255, 0, 0]  # Red for high prob, blue for lower
-    st.image(marked_img, caption="Tumor Highlighted Regions", use_container_width=True)
+    st.image(marked_img, caption="Brightest highlighted regions", use_container_width=True)
