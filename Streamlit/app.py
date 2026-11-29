@@ -60,7 +60,10 @@ if synthetic_images:
         # Center the image using columns
         col1, col2, col3 = st.columns([1, 1, 1])
         with col2:  # Middle column for centering
-            st.image(synth_img, width=112, use_container_width=False)  # Half size, centered
+            ## width=112 already sizes the thumbnail. Do not pass
+            ## use_container_width: Streamlit 1.38 (the repo pin) and older
+            ## reject that keyword on st.image with TypeError.
+            st.image(synth_img, width=112)  # Half size, centered
 else:
     st.warning(
         "No synthetic images folder was found. That folder is not included in "
@@ -95,7 +98,8 @@ if uploaded_file:
         tumor_prob = tumor_probability(pred)
         label, confidence = label_from_tumor_probability(tumor_prob)
         if label == "No tumor":
-            st.image(img_resized, caption="Uploaded Image", use_container_width=True)
+            ## Same Streamlit 1.38 st.image compatibility: no use_container_width.
+            st.image(img_resized, caption="Uploaded Image")
             st.write("No tumor")
             st.write(f"Model tumor probability: {tumor_prob:.2%}")
             st.write(f"Confidence in this label: {confidence:.2%}")
@@ -142,7 +146,6 @@ if uploaded_file:
             f"Uploaded Image: {uploaded_file.name} - Prediction: {label} "
             f"(tumor probability {tumor_prob:.2f}, confidence {confidence:.2f})"
         ),
-        use_container_width=True,
     )
     st.subheader("Brightest-region map (pixel intensity)")
     st.write("### Intensity highlight (not model localization)")
@@ -170,4 +173,5 @@ if uploaded_file:
             for j in range(max(0, y - radius), min(224, y + radius + 1)):
                 if (i - x) ** 2 + (j - y) ** 2 <= radius ** 2:
                     marked_img[j, i] = [0, 0, 255] if prob > 0.5 else [255, 0, 0]  # Red for high prob, blue for lower
-    st.image(marked_img, caption="Brightest highlighted regions", use_container_width=True)
+    ## Same Streamlit 1.38 st.image compatibility: no use_container_width.
+    st.image(marked_img, caption="Brightest highlighted regions")
